@@ -1,0 +1,33 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isCenterOwner() {
+      return isSignedIn() &&
+        request.auth.token.email != null &&
+        request.resource.data.ownerEmail is string &&
+        request.resource.data.ownerEmail == request.auth.token.email;
+    }
+
+    function isExistingCenterOwner() {
+      return isSignedIn() &&
+        request.auth.token.email != null &&
+        resource.data.ownerEmail is string &&
+        resource.data.ownerEmail == request.auth.token.email;
+    }
+
+    match /centers/{centerId} {
+      allow read: if true;
+      allow create: if isCenterOwner();
+      allow update: if isExistingCenterOwner() || isCenterOwner();
+      allow delete: if isExistingCenterOwner();
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
