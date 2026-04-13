@@ -188,6 +188,8 @@ class _BookingHistoryScreenState extends State<BookingHistoryScreen> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     final user = firebaseAvailable ? FirebaseAuth.instance.currentUser : null;
+    final bottomInset = MediaQuery.of(context).padding.bottom;
+    final listBottomPadding = bottomInset + 112;
     final initialItems = BookingStore.bookingHistory(
       createdByUid: user?.uid,
       createdByEmail: user?.email,
@@ -247,7 +249,7 @@ class _BookingHistoryScreenState extends State<BookingHistoryScreen> {
           }
 
           return ListView.builder(
-            padding: const EdgeInsets.all(16),
+            padding: EdgeInsets.fromLTRB(16, 16, 16, listBottomPadding),
             itemCount: items.length,
             itemBuilder: (context, index) {
               final booking = items[index];

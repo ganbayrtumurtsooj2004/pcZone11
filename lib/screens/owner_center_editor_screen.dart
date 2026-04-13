@@ -1,8 +1,12 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../data/firebase_state.dart';
 import '../l10n/app_localizations.dart';
 import '../models/center.dart';
 import '../widgets/center_image.dart';
@@ -24,6 +28,8 @@ class OwnerCenterEditorScreen extends StatefulWidget {
 
 class _OwnerCenterEditorScreenState extends State<OwnerCenterEditorScreen> {
   final ImagePicker _imagePicker = ImagePicker();
+  static const double _defaultLatitude = 47.9184676;
+  static const double _defaultLongitude = 106.9177016;
   late final TextEditingController _nameController;
   late final TextEditingController _addressController;
   late final TextEditingController _pcCountController;
@@ -42,6 +48,7 @@ class _OwnerCenterEditorScreenState extends State<OwnerCenterEditorScreen> {
   String? _profileImageBase64;
   List<String> _imagesBase64 = <String>[];
   final Set<int> _selectedImageIndexes = <int>{};
+  bool _isSubmitting = false;
 
   bool get _selectionMode => _selectedImageIndexes.isNotEmpty;
 
@@ -222,7 +229,83 @@ class _OwnerCenterEditorScreenState extends State<OwnerCenterEditorScreen> {
     });
   }
 
-  void _submit() {
+  Future<String?> _uploadCenterImage({
+    required String data,
+    required String path,
+  }) async {
+    if (data.isEmpty) return null;
+    if (data.startsWith('http://') || data.startsWith('https://')) {
+      return data;
+    }
+    if (data.startsWith('gs://')) {
+      return data;
+    }
+
+    final bytes = base64Decode(data);
+    final imageFormat = _detectImageFormat(bytes);
+    final resolvedPath = _normalizeStoragePath(
+      path: path,
+      extension: imageFormat.extension,
+    );
+    final ref = FirebaseStorage.instance.ref().child(resolvedPath);
+    await ref.putData(
+      bytes,
+      SettableMetadata(contentType: imageFormat.contentType),
+    );
+    return resolvedPath;
+  }
+
+  _StoredImageFormat _detectImageFormat(Uint8List bytes) {
+    if (bytes.length >= 4 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47) {
+      return const _StoredImageFormat(
+        extension: 'png',
+        contentType: 'image/png',
+      );
+    }
+    if (bytes.length >= 4 &&
+        bytes[0] == 0x47 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x38) {
+      return const _StoredImageFormat(
+        extension: 'gif',
+        contentType: 'image/gif',
+      );
+    }
+    if (bytes.length >= 12 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return const _StoredImageFormat(
+        extension: 'webp',
+        contentType: 'image/webp',
+      );
+    }
+    return const _StoredImageFormat(
+      extension: 'jpg',
+      contentType: 'image/jpeg',
+    );
+  }
+
+  String _normalizeStoragePath({
+    required String path,
+    required String extension,
+  }) {
+    final dotIndex = path.lastIndexOf('.');
+    final basePath = dotIndex == -1 ? path : path.substring(0, dotIndex);
+    return '$basePath.$extension';
+  }
+
+  Future<void> _submit() async {
     final l10n = AppLocalizations.of(context)!;
     final pcCount = int.tryParse(_pcCountController.text.trim());
     final price = int.tryParse(_priceController.text.trim());
@@ -231,17 +314,18 @@ class _OwnerCenterEditorScreenState extends State<OwnerCenterEditorScreen> {
     final vipPrice = int.tryParse(_vipPriceController.text.trim());
     final stagePrice = int.tryParse(_stagePriceController.text.trim());
     final graceMinutes = int.tryParse(_graceMinutesController.text.trim());
-    final latitude = double.tryParse(_latitudeController.text.trim());
-    final longitude = double.tryParse(_longitudeController.text.trim());
+    final latitude =
+        double.tryParse(_latitudeController.text.trim()) ?? _defaultLatitude;
+    final longitude =
+        double.tryParse(_longitudeController.text.trim()) ?? _defaultLongitude;
 
     if (_nameController.text.trim().isEmpty ||
         _addressController.text.trim().isEmpty ||
         _pcSpecController.text.trim().isEmpty ||
-        _vipSpecController.text.trim().isEmpty ||
-        _stageSpecController.text.trim().isEmpty ||
-        _phoneController.text.trim().isEmpty ||
         pcCount == null ||
+        pcCount <= 0 ||
         price == null ||
+        price < 0 ||
         vipCount == null ||
         stageCount == null ||
         vipPrice == null ||
@@ -250,43 +334,104 @@ class _OwnerCenterEditorScreenState extends State<OwnerCenterEditorScreen> {
         stageCount < 0 ||
         vipCount + stageCount > pcCount ||
         graceMinutes == null ||
-        graceMinutes < 0 ||
-        latitude == null ||
-        longitude == null) {
+        graceMinutes < 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(l10n.ownerInvalidCenterData)),
       );
       return;
     }
 
-    final center = EsportCenter(
-      id: widget.center?.id ?? DateTime.now().millisecondsSinceEpoch.toString(),
-      name: _nameController.text.trim(),
-      address: _addressController.text.trim(),
-      pcCount: pcCount,
-      pcSpec: _pcSpecController.text.trim(),
-      price: price,
-      vipCount: vipCount,
-      stageCount: stageCount,
-      vipSpec: _vipSpecController.text.trim(),
-      stageSpec: _stageSpecController.text.trim(),
-      vipPrice: vipPrice,
-      stagePrice: stagePrice,
-      phone: _phoneController.text.trim(),
-      latitude: latitude,
-      longitude: longitude,
-      ownerEmail: widget.ownerEmail,
-      profileImageBase64: _profileImageBase64,
-      imagesBase64: _imagesBase64,
-      lateArrivalGraceMinutes: graceMinutes,
-    );
+    setState(() {
+      _isSubmitting = true;
+    });
 
-    Navigator.of(context).pop(center);
+    try {
+      final centerId =
+          widget.center?.id ?? DateTime.now().millisecondsSinceEpoch.toString();
+      var profileImage = _profileImageBase64;
+      var galleryImages = List<String>.from(_imagesBase64);
+
+      if (firebaseAvailable) {
+        final user = FirebaseAuth.instance.currentUser;
+        if (user == null) {
+          throw Exception('Not signed in.');
+        }
+
+        if (profileImage != null && profileImage.isNotEmpty) {
+          profileImage = await _uploadCenterImage(
+            data: profileImage,
+            path: 'centers/${user.uid}/$centerId/profile.jpg',
+          );
+        }
+
+        final uploadedGallery = <String>[];
+        for (var i = 0; i < galleryImages.length; i++) {
+          final uploaded = await _uploadCenterImage(
+            data: galleryImages[i],
+            path: 'centers/${user.uid}/$centerId/gallery_$i.jpg',
+          );
+          if (uploaded != null && uploaded.isNotEmpty) {
+            uploadedGallery.add(uploaded);
+          }
+        }
+        galleryImages = uploadedGallery;
+      }
+
+      final center = EsportCenter(
+        id: centerId,
+        name: _nameController.text.trim(),
+        address: _addressController.text.trim(),
+        pcCount: pcCount,
+        pcSpec: _pcSpecController.text.trim(),
+        price: price,
+        vipCount: vipCount,
+        stageCount: stageCount,
+        vipSpec: _vipSpecController.text.trim(),
+        stageSpec: _stageSpecController.text.trim(),
+        vipPrice: vipPrice,
+        stagePrice: stagePrice,
+        phone: _phoneController.text.trim(),
+        latitude: latitude,
+        longitude: longitude,
+        ownerEmail: widget.ownerEmail.trim(),
+        profileImageBase64: profileImage,
+        imagesBase64: galleryImages,
+        lateArrivalGraceMinutes: graceMinutes,
+      );
+
+      if (!mounted) return;
+      Navigator.of(context).pop(center);
+    } on FirebaseException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Storage error: ${e.code}${e.message == null ? '' : ' - ${e.message}'}',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Save failed: $e')),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isSubmitting = false;
+        });
+      }
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
+    final previewImages = <String>[
+      if (_profileImageBase64 != null && _profileImageBase64!.isNotEmpty)
+        _profileImageBase64!,
+      ..._imagesBase64.where((image) => image != _profileImageBase64),
+    ];
     InputDecoration decoration(String label) => InputDecoration(labelText: label);
 
     return Scaffold(
@@ -322,13 +467,13 @@ class _OwnerCenterEditorScreenState extends State<OwnerCenterEditorScreen> {
                 ),
                 const SizedBox(height: 10),
                 GestureDetector(
-                  onTap: _profileImageBase64 == null
+                  onTap: previewImages.isEmpty
                       ? null
                       : () {
                           Navigator.of(context).push(
                             MaterialPageRoute(
                               builder: (context) => _CenterImageViewer(
-                                imagesBase64: <String>[_profileImageBase64!],
+                                imagesBase64: previewImages,
                                 initialIndex: 0,
                               ),
                             ),
@@ -336,7 +481,9 @@ class _OwnerCenterEditorScreenState extends State<OwnerCenterEditorScreen> {
                         },
                   child: Center(
                     child: CenterImage(
-                      imageBase64: _profileImageBase64,
+                      imageBase64:
+                          _profileImageBase64 ??
+                          (_imagesBase64.isNotEmpty ? _imagesBase64.first : null),
                       width: 170,
                       height: 170,
                       borderRadius: 24,
@@ -353,7 +500,7 @@ class _OwnerCenterEditorScreenState extends State<OwnerCenterEditorScreen> {
                       onPressed: _pickProfileImage,
                       icon: const Icon(Icons.person_rounded),
                       label: Text(
-                        _profileImageBase64 == null
+                        previewImages.isEmpty
                             ? l10n.ownerCenterAddProfileImage
                             : l10n.ownerCenterChangeProfileImage,
                       ),
@@ -555,8 +702,14 @@ class _OwnerCenterEditorScreenState extends State<OwnerCenterEditorScreen> {
           ),
           const SizedBox(height: 20),
           ElevatedButton(
-            onPressed: _submit,
-            child: Text(l10n.ownerSaveCenter),
+            onPressed: _isSubmitting ? null : _submit,
+            child: _isSubmitting
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Text(l10n.ownerSaveCenter),
           ),
         ],
       ),
@@ -632,4 +785,14 @@ class _CenterImageViewerState extends State<_CenterImageViewer> {
       ),
     );
   }
+}
+
+class _StoredImageFormat {
+  const _StoredImageFormat({
+    required this.extension,
+    required this.contentType,
+  });
+
+  final String extension;
+  final String contentType;
 }

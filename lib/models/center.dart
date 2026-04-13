@@ -1,3 +1,5 @@
+const Object _unset = Object();
+
 class EsportCenter {
   final String id;
   final String name;
@@ -21,6 +23,33 @@ class EsportCenter {
   final double rating;
   final int reviewCount;
   final String reviewSnippet;
+
+  String? get primaryImage {
+    final profile = profileImageBase64;
+    if (profile != null && profile.isNotEmpty) {
+      return profile;
+    }
+    for (final image in imagesBase64) {
+      if (image.isNotEmpty) {
+        return image;
+      }
+    }
+    return null;
+  }
+
+  List<String> get allImages {
+    final merged = <String>[];
+    final profile = profileImageBase64;
+    if (profile != null && profile.isNotEmpty) {
+      merged.add(profile);
+    }
+    for (final image in imagesBase64) {
+      if (image.isNotEmpty && image != profile) {
+        merged.add(image);
+      }
+    }
+    return List<String>.unmodifiable(merged);
+  }
 
   EsportCenter({
     required this.id,
@@ -78,8 +107,8 @@ class EsportCenter {
     String? phone,
     double? latitude,
     double? longitude,
-    String? ownerEmail,
-    String? profileImageBase64,
+    Object? ownerEmail = _unset,
+    Object? profileImageBase64 = _unset,
     List<String>? imagesBase64,
     int? lateArrivalGraceMinutes,
     double? rating,
@@ -102,8 +131,12 @@ class EsportCenter {
       phone: phone ?? this.phone,
       latitude: latitude ?? this.latitude,
       longitude: longitude ?? this.longitude,
-      ownerEmail: ownerEmail ?? this.ownerEmail,
-      profileImageBase64: profileImageBase64 ?? this.profileImageBase64,
+      ownerEmail: identical(ownerEmail, _unset)
+          ? this.ownerEmail
+          : ownerEmail as String?,
+      profileImageBase64: identical(profileImageBase64, _unset)
+          ? this.profileImageBase64
+          : profileImageBase64 as String?,
       imagesBase64: imagesBase64 ?? this.imagesBase64,
       lateArrivalGraceMinutes:
           lateArrivalGraceMinutes ?? this.lateArrivalGraceMinutes,

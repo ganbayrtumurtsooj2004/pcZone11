@@ -31,10 +31,46 @@ class OwnerCentersScreen extends StatelessWidget {
     );
     if (result == null) return;
 
-    if (center == null) {
-      await CenterStore.addCenter(result);
-    } else {
-      await CenterStore.updateCenter(result);
+    try {
+      if (center == null) {
+        await CenterStore.addCenter(result);
+      } else {
+        await CenterStore.updateCenter(result);
+      }
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            center == null
+                ? '${result.name} төв Firestore-д хадгалагдлаа. ID: ${result.id}'
+                : '${result.name} төв шинэчлэгдлээ. ID: ${result.id}',
+          ),
+          backgroundColor: const Color(0xFF15803D),
+        ),
+      );
+    } on CenterCloudSyncException catch (error) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Firestore хадгалалт амжилтгүй: ${error.message}'),
+        ),
+      );
+    } on FirebaseException catch (error) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Firestore алдаа: ${error.code}${error.message == null ? '' : ' - ${error.message}'}',
+          ),
+        ),
+      );
+    } catch (error) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Төв хадгалах үед алдаа гарлаа: $error'),
+        ),
+      );
     }
   }
 
@@ -106,7 +142,7 @@ class OwnerCentersScreen extends StatelessWidget {
                       child: ListTile(
                         contentPadding: const EdgeInsets.all(12),
                         leading: CenterImage(
-                          imageBase64: center.profileImageBase64,
+                          imageBase64: center.primaryImage,
                           width: 72,
                           height: 72,
                           borderRadius: 14,

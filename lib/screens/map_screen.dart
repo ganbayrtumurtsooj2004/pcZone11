@@ -25,6 +25,8 @@ class CenterMapScreen extends StatefulWidget {
 
 class _CenterMapScreenState extends State<CenterMapScreen> {
   static const double _cardSpacing = 12;
+  static const bool _useOpenStreetMapOnAndroid = true;
+  static const double _bottomOverlayFocusOffsetMeters = 220;
 
   gmaps.GoogleMapController? _mapController;
   final fm.MapController _webMapController = fm.MapController();
@@ -37,10 +39,16 @@ class _CenterMapScreenState extends State<CenterMapScreen> {
   gmaps.BitmapDescriptor? _selectedCenterMarkerIcon;
   gmaps.BitmapDescriptor? _currentLocationMarkerIcon;
 
+  bool get _useOpenStreetMap {
+    if (kIsWeb) return true;
+    return _useOpenStreetMapOnAndroid &&
+        defaultTargetPlatform == TargetPlatform.android;
+  }
+
   @override
   void initState() {
     super.initState();
-    if (!kIsWeb) {
+    if (!_useOpenStreetMap) {
       _loadMarkerIcons();
     }
     _loadCurrentLocation();
@@ -259,7 +267,9 @@ class _CenterMapScreenState extends State<CenterMapScreen> {
       _startLocationStream();
       if (moveCamera) {
         await _moveCamera(
-          target: gmaps.LatLng(position.latitude, position.longitude),
+          target: _offsetTargetAboveBottomOverlay(
+            gmaps.LatLng(position.latitude, position.longitude),
+          ),
           zoom: 15.8,
         );
       }
@@ -276,7 +286,7 @@ class _CenterMapScreenState extends State<CenterMapScreen> {
     required gmaps.LatLng target,
     double zoom = 15,
   }) async {
-    if (kIsWeb) {
+    if (_useOpenStreetMap) {
       _webMapController.move(
         ll.LatLng(target.latitude, target.longitude),
         zoom,
@@ -293,6 +303,12 @@ class _CenterMapScreenState extends State<CenterMapScreen> {
     );
   }
 
+  gmaps.LatLng _offsetTargetAboveBottomOverlay(gmaps.LatLng target) {
+    final latitudeOffset =
+        _bottomOverlayFocusOffsetMeters / 111320;
+    return gmaps.LatLng(target.latitude - latitudeOffset, target.longitude);
+  }
+
   void _moveToCurrentLocation() {
     final position = _currentPosition;
     if (position == null) {
@@ -301,7 +317,9 @@ class _CenterMapScreenState extends State<CenterMapScreen> {
     }
     _loadCurrentLocation();
     _moveCamera(
-      target: gmaps.LatLng(position.latitude, position.longitude),
+      target: _offsetTargetAboveBottomOverlay(
+        gmaps.LatLng(position.latitude, position.longitude),
+      ),
       zoom: 15.8,
     );
   }
@@ -311,7 +329,9 @@ class _CenterMapScreenState extends State<CenterMapScreen> {
       _selectedCenterId = center.id;
     });
     _moveCamera(
-      target: gmaps.LatLng(center.latitude, center.longitude),
+      target: _offsetTargetAboveBottomOverlay(
+        gmaps.LatLng(center.latitude, center.longitude),
+      ),
       zoom: 15,
     );
 
@@ -444,6 +464,7 @@ class _CenterMapScreenState extends State<CenterMapScreen> {
             child: _WebCenterMarker(
               isSelected: isSelected,
               label: center.name,
+              imageSource: center.primaryImage,
             ),
           ),
         ),
@@ -471,6 +492,36 @@ class _CenterMapScreenState extends State<CenterMapScreen> {
     final distanceInKm = distanceInMeters / 1000;
     final decimals = distanceInKm >= 10 ? 0 : 1;
     return '${distanceInKm.toStringAsFixed(decimals)} km';
+  }
+
+  List<EsportCenter> _sortCentersByDistance(List<EsportCenter> centers) {
+    final position = _currentPosition;
+    if (position == null) {
+      return List<EsportCenter>.from(centers);
+    }
+
+    final sorted = List<EsportCenter>.from(centers);
+    sorted.sort((a, b) {
+      final distanceA = Geolocator.distanceBetween(
+        position.latitude,
+        position.longitude,
+        a.latitude,
+        a.longitude,
+      );
+      final distanceB = Geolocator.distanceBetween(
+        position.latitude,
+        position.longitude,
+        b.latitude,
+        b.longitude,
+      );
+
+      final comparison = distanceA.compareTo(distanceB);
+      if (comparison != 0) {
+        return comparison;
+      }
+      return a.name.compareTo(b.name);
+    });
+    return sorted;
   }
 
   String _reviewCountLabel(BuildContext context, int reviewCount) {
@@ -522,8 +573,7 @@ class _CenterMapScreenState extends State<CenterMapScreen> {
     final textSecondary = isDark
         ? Colors.white.withValues(alpha: 0.76)
         : const Color(0xFF64748B);
-    final imageSource = center.profileImageBase64 ??
-        (center.imagesBase64.isNotEmpty ? center.imagesBase64.first : null);
+    final imageSource = center.primaryImage;
 
     return SizedBox(
       width: cardWidth,
@@ -761,7 +811,7 @@ class _CenterMapScreenState extends State<CenterMapScreen> {
           selectedCenter.longitude,
         ),
         initialZoom: 13.2,
-        onTap: (_, __) => FocusScope.of(context).unfocus(),
+        onTap: (tapPosition, point) => FocusScope.of(context).unfocus(),
       ),
       children: [
         fm.TileLayer(
@@ -798,7 +848,9 @@ class _CenterMapScreenState extends State<CenterMapScreen> {
     return ValueListenableBuilder<List<EsportCenter>>(
       valueListenable: CenterStore.centersNotifier,
       builder: (context, centers, _) {
-        if (centers.isEmpty) {
+        final orderedCenters = _sortCentersByDistance(centers);
+
+        if (orderedCenters.isEmpty) {
           return Scaffold(
             appBar: AppBar(
               title: Text(l10n.mapTitle),
@@ -813,9 +865,9 @@ class _CenterMapScreenState extends State<CenterMapScreen> {
           );
         }
 
-        final selectedCenter = centers.cast<EsportCenter?>().firstWhere(
+        final selectedCenter = orderedCenters.cast<EsportCenter?>().firstWhere(
               (center) => center?.id == _selectedCenterId,
-              orElse: () => centers.first,
+              orElse: () => orderedCenters.first,
             )!;
 
         return Scaffold(
@@ -826,9 +878,9 @@ class _CenterMapScreenState extends State<CenterMapScreen> {
           body: Stack(
             children: [
               Positioned.fill(
-                child: kIsWeb
-                    ? _buildWebMap(context, centers, selectedCenter)
-                    : _buildNativeMap(context, centers, selectedCenter),
+                child: _useOpenStreetMap
+                    ? _buildWebMap(context, orderedCenters, selectedCenter)
+                    : _buildNativeMap(context, orderedCenters, selectedCenter),
               ),
               Positioned(
                 top: 14,
@@ -899,7 +951,7 @@ class _CenterMapScreenState extends State<CenterMapScreen> {
                               borderRadius: BorderRadius.circular(999),
                             ),
                             child: Text(
-                              _centerCountLabel(context, centers.length),
+                              _centerCountLabel(context, orderedCenters.length),
                               style: const TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w700,
@@ -916,17 +968,17 @@ class _CenterMapScreenState extends State<CenterMapScreen> {
                       child: ListView.separated(
                         controller: _cardsController,
                         scrollDirection: Axis.horizontal,
-                        itemCount: centers.length,
+                        itemCount: orderedCenters.length,
                         separatorBuilder: (context, index) =>
                             const SizedBox(width: _cardSpacing),
                         itemBuilder: (context, index) {
-                          final center = centers[index];
+                          final center = orderedCenters[index];
                           return _buildCenterCard(
                             context,
                             center: center,
                             isSelected: center.id == selectedCenter.id,
                             distanceLabel: _distanceLabelFor(center),
-                            centers: centers,
+                            centers: orderedCenters,
                             cardWidth: cardWidth,
                           );
                         },
@@ -1030,18 +1082,22 @@ class _WebCenterMarker extends StatelessWidget {
   const _WebCenterMarker({
     required this.isSelected,
     required this.label,
+    required this.imageSource,
   });
 
   final bool isSelected;
   final String label;
+  final String? imageSource;
 
   @override
   Widget build(BuildContext context) {
+    final ringColor =
+        isSelected ? const Color(0xFF2563EB) : const Color(0xFFEA4335);
     return Tooltip(
       message: label,
       child: Container(
         decoration: BoxDecoration(
-          color: isSelected ? const Color(0xFF2563EB) : const Color(0xFFEA4335),
+          color: ringColor,
           shape: BoxShape.circle,
           border: Border.all(color: Colors.white, width: 3),
           boxShadow: [
@@ -1052,10 +1108,27 @@ class _WebCenterMarker extends StatelessWidget {
             ),
           ],
         ),
-        child: const Icon(
-          Icons.storefront_rounded,
-          color: Colors.white,
-          size: 24,
+        child: Padding(
+          padding: const EdgeInsets.all(4),
+          child: ClipOval(
+            child: imageSource == null || imageSource!.isEmpty
+                ? Container(
+                    color: ringColor,
+                    alignment: Alignment.center,
+                    child: const Icon(
+                      Icons.storefront_rounded,
+                      color: Colors.white,
+                      size: 22,
+                    ),
+                  )
+                : CenterImage(
+                    imageBase64: imageSource,
+                    width: 48,
+                    height: 48,
+                    borderRadius: 999,
+                    fit: BoxFit.cover,
+                  ),
+          ),
         ),
       ),
     );

@@ -13,6 +13,78 @@ import '../models/owner_application.dart';
 import 'owner_application_form_screen.dart';
 import '../widgets/language_toggle_button.dart';
 
+ImageProvider<Object>? _buildAvatarImageProvider({
+  required Uint8List? localAvatarBytes,
+  required String? cachedAvatarUrl,
+  required User? user,
+}) {
+  if (localAvatarBytes != null) {
+    return MemoryImage(localAvatarBytes);
+  }
+  final photoUrl = user?.photoURL;
+  if (photoUrl != null &&
+      photoUrl.isNotEmpty &&
+      (photoUrl.startsWith('http://') || photoUrl.startsWith('https://'))) {
+    return NetworkImage(photoUrl);
+  }
+  if (cachedAvatarUrl != null && cachedAvatarUrl.isNotEmpty) {
+    return NetworkImage(cachedAvatarUrl);
+  }
+  return null;
+}
+
+Future<String?> _findStoredAvatarUrl(String uid) async {
+  final stored = await ProfileAvatarStore.loadPhotoUrl(uid);
+  if (stored != null && stored.isNotEmpty) {
+    if (stored.startsWith('http://') || stored.startsWith('https://')) {
+      return stored;
+    }
+    try {
+      if (stored.startsWith('gs://')) {
+        return await FirebaseStorage.instance.refFromURL(stored).getDownloadURL();
+      }
+      return await FirebaseStorage.instance.ref().child(stored).getDownloadURL();
+    } on FirebaseException {
+      return stored;
+    }
+  }
+
+  final ref = FirebaseStorage.instance.ref().child('avatars');
+  final candidates = <String>[
+    '$uid.jpg',
+    '$uid.jpeg',
+    '$uid.png',
+    '$uid.webp',
+  ];
+
+  for (final name in candidates) {
+    try {
+      return await ref.child(name).getDownloadURL();
+    } on FirebaseException catch (e) {
+      if (e.code != 'object-not-found') {
+        debugPrint('Avatar lookup failed for $name: ${e.code} ${e.message}');
+      }
+    }
+  }
+
+  return null;
+}
+
+Future<String?> _normalizeAvatarUrl(String? raw) async {
+  if (raw == null || raw.isEmpty) return null;
+  if (raw.startsWith('http://') || raw.startsWith('https://')) {
+    return raw;
+  }
+  try {
+    if (raw.startsWith('gs://')) {
+      return await FirebaseStorage.instance.refFromURL(raw).getDownloadURL();
+    }
+    return await FirebaseStorage.instance.ref().child(raw).getDownloadURL();
+  } on FirebaseException {
+    return raw;
+  }
+}
+
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
 
@@ -23,12 +95,16 @@ class ProfileScreen extends StatefulWidget {
 class _ProfileScreenState extends State<ProfileScreen> {
   String _role = RoleStore.customerRole;
   Uint8List? _localAvatarBytes;
+  String? _cachedAvatarUrl;
 
   @override
   void initState() {
     super.initState();
     _loadRole();
     _loadLocalAvatar();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _refreshUser();
+    });
   }
 
   String _formatDate(DateTime? value) {
@@ -52,24 +128,50 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<void> _loadLocalAvatar() async {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final user = FirebaseAuth.instance.currentUser;
+    final uid = user?.uid;
     if (uid == null) return;
     final bytes = await ProfileAvatarStore.load(uid);
+    final cachedUrl = await ProfileAvatarStore.loadPhotoUrl(uid);
+    final restoredUrl = await _normalizeAvatarUrl(user?.photoURL) ??
+        await _findStoredAvatarUrl(uid);
+    if (restoredUrl != null && restoredUrl.isNotEmpty) {
+      await ProfileAvatarStore.savePhotoUrl(uid: uid, photoUrl: restoredUrl);
+      if (user != null && (user.photoURL == null || user.photoURL!.isEmpty)) {
+        try {
+          await user.updatePhotoURL(restoredUrl);
+          await user.reload();
+        } on FirebaseAuthException catch (e) {
+          debugPrint('Failed to restore avatar URL in auth: ${e.code} ${e.message}');
+        }
+      }
+    }
     if (!mounted) return;
     setState(() {
       _localAvatarBytes = bytes;
+      _cachedAvatarUrl = restoredUrl ?? cachedUrl;
     });
   }
 
+  Future<void> _refreshUser() async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
+    try {
+      await user.reload();
+      await _loadLocalAvatar();
+    } on FirebaseAuthException catch (e) {
+      debugPrint('Failed to refresh profile user: ${e.code} ${e.message}');
+    }
+    if (!mounted) return;
+    setState(() {});
+  }
+
   ImageProvider<Object>? _avatarImageProvider(User? user) {
-    if (_localAvatarBytes != null) {
-      return MemoryImage(_localAvatarBytes!);
-    }
-    final photoUrl = user?.photoURL;
-    if (photoUrl == null || photoUrl.isEmpty) {
-      return null;
-    }
-    return NetworkImage(photoUrl);
+    return _buildAvatarImageProvider(
+      localAvatarBytes: _localAvatarBytes,
+      cachedAvatarUrl: _cachedAvatarUrl,
+      user: user,
+    );
   }
 
   String _roleLabel(AppLocalizations l10n) {
@@ -115,6 +217,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
+    final bottomInset = MediaQuery.of(context).padding.bottom;
+    final listBottomPadding = bottomInset + 112;
     if (!firebaseAvailable) {
       return Scaffold(
         appBar: AppBar(
@@ -145,7 +249,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       body: user == null
           ? Center(child: Text(l10n.profileNotSignedIn))
           : ListView(
-              padding: const EdgeInsets.all(16),
+              padding: EdgeInsets.fromLTRB(16, 16, 16, listBottomPadding),
               children: [
                 Container(
                   padding: const EdgeInsets.all(20),
@@ -371,6 +475,7 @@ class _ProfileSettingsScreenState extends State<_ProfileSettingsScreen> {
   bool _isUploadingAvatar = false;
   bool _isRefreshingVerification = false;
   Uint8List? _localAvatarBytes;
+  String? _cachedAvatarUrl;
 
   @override
   void initState() {
@@ -400,24 +505,37 @@ class _ProfileSettingsScreenState extends State<_ProfileSettingsScreen> {
   }
 
   Future<void> _loadLocalAvatar() async {
-    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final user = FirebaseAuth.instance.currentUser;
+    final uid = user?.uid;
     if (uid == null) return;
     final bytes = await ProfileAvatarStore.load(uid);
+    final cachedUrl = await ProfileAvatarStore.loadPhotoUrl(uid);
+    final restoredUrl = await _normalizeAvatarUrl(user?.photoURL) ??
+        await _findStoredAvatarUrl(uid);
+    if (restoredUrl != null && restoredUrl.isNotEmpty) {
+      await ProfileAvatarStore.savePhotoUrl(uid: uid, photoUrl: restoredUrl);
+      if (user != null && (user.photoURL == null || user.photoURL!.isEmpty)) {
+        try {
+          await user.updatePhotoURL(restoredUrl);
+          await user.reload();
+        } on FirebaseAuthException catch (e) {
+          debugPrint('Failed to restore avatar URL in auth: ${e.code} ${e.message}');
+        }
+      }
+    }
     if (!mounted) return;
     setState(() {
       _localAvatarBytes = bytes;
+      _cachedAvatarUrl = restoredUrl ?? cachedUrl;
     });
   }
 
   ImageProvider<Object>? _avatarImageProvider(User? user) {
-    if (_localAvatarBytes != null) {
-      return MemoryImage(_localAvatarBytes!);
-    }
-    final photoUrl = user?.photoURL;
-    if (photoUrl == null || photoUrl.isEmpty) {
-      return null;
-    }
-    return NetworkImage(photoUrl);
+    return _buildAvatarImageProvider(
+      localAvatarBytes: _localAvatarBytes,
+      cachedAvatarUrl: _cachedAvatarUrl,
+      user: user,
+    );
   }
 
   String _roleLabel(AppLocalizations l10n) {
@@ -477,6 +595,7 @@ class _ProfileSettingsScreenState extends State<_ProfileSettingsScreen> {
     });
     try {
       await user.reload();
+      await _loadLocalAvatar();
     } finally {
       if (mounted) {
         _nameController.text = FirebaseAuth.instance.currentUser?.displayName ?? '';
@@ -551,10 +670,15 @@ class _ProfileSettingsScreenState extends State<_ProfileSettingsScreen> {
       await user.updatePhotoURL(downloadUrl);
       await user.reload();
       await ProfileAvatarStore.save(uid: user.uid, bytes: data);
+      await ProfileAvatarStore.savePhotoUrl(
+        uid: user.uid,
+        photoUrl: downloadUrl,
+      );
       if (!mounted) return;
 
       setState(() {
         _localAvatarBytes = data;
+        _cachedAvatarUrl = downloadUrl;
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(

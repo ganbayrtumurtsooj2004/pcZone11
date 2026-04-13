@@ -70,8 +70,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildCenterCard(BuildContext context, EsportCenter center) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final imageSource = center.profileImageBase64 ??
-        (center.imagesBase64.isNotEmpty ? center.imagesBase64.first : null);
+    final imageSource = center.primaryImage;
     final textSecondary = isDark
         ? Colors.white.withValues(alpha: 0.74)
         : const Color(0xFF64748B);
@@ -203,23 +202,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                   const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: _HomeStatTile(
-                          icon: Icons.desktop_windows_rounded,
-                          label: _pcCountShortLabel(context, center.pcCount),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: _HomeStatTile(
-                          icon: Icons.reviews_outlined,
-                          label: center.reviewSnippet,
-                          accent: true,
-                        ),
-                      ),
-                    ],
+                  _HomeStatTile(
+                    icon: Icons.desktop_windows_rounded,
+                    label: _pcCountShortLabel(context, center.pcCount),
                   ),
                   const SizedBox(height: 12),
                   SizedBox(
@@ -354,26 +339,19 @@ class _HomeStatTile extends StatelessWidget {
   const _HomeStatTile({
     required this.icon,
     required this.label,
-    this.accent = false,
   });
 
   final IconData icon;
   final String label;
-  final bool accent;
 
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final foregroundColor = accent
-        ? (isDark ? const Color(0xFF99F6E4) : const Color(0xFF0F766E))
-        : (isDark ? Colors.white : const Color(0xFF0F172A));
-    final backgroundColor = accent
-        ? (isDark
-            ? const Color(0xFF0F766E).withValues(alpha: 0.14)
-            : const Color(0xFFCCFBF1))
-        : (isDark
-            ? Colors.white.withValues(alpha: 0.05)
-            : const Color(0xFFF8FAFC));
+    final foregroundColor =
+        isDark ? Colors.white : const Color(0xFF0F172A);
+    final backgroundColor = isDark
+        ? Colors.white.withValues(alpha: 0.05)
+        : const Color(0xFFF8FAFC);
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),

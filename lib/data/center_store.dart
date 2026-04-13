@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -8,6 +9,15 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/center.dart';
 import 'centers.dart';
 import 'firebase_state.dart';
+
+class CenterCloudSyncException implements Exception {
+  const CenterCloudSyncException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
 
 class CenterStore {
   static const String _centersKey = 'centers_v2';
@@ -40,7 +50,7 @@ class CenterStore {
         remoteCenters: remoteCenters,
       );
 
-      await _persistLocal(merged);
+      await _persistLocalWithFallback(merged);
       centersNotifier.value = List<EsportCenter>.unmodifiable(merged);
       await _syncMergedCentersToCloud(
         merged: merged,
@@ -67,30 +77,88 @@ class CenterStore {
   }
 
   static Future<void> addCenter(EsportCenter center) async {
-    final next = [...centersNotifier.value, center];
-    await _save(next);
+    final previous = List<EsportCenter>.from(centersNotifier.value);
+    final next = [...previous, center];
+    if (!firebaseAvailable || !_shouldSyncToCloud(center)) {
+      await _applyLocalCenters(next);
+      return;
+    }
+
+    try {
+      await _collection.doc(center.id).set(_cloudMapFor(center));
+      await _applyLocalCenters(next);
+    } catch (error, stackTrace) {
+      debugPrint('CenterStore.addCenter cloud sync failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      _throwCloudSyncException(error);
+    }
   }
 
   static Future<void> updateCenter(EsportCenter center) async {
-    final next = centersNotifier.value
+    final previous = List<EsportCenter>.from(centersNotifier.value);
+    final next = previous
         .map((item) => item.id == center.id ? center : item)
         .toList(growable: false);
-    await _save(next);
+    if (!firebaseAvailable || !_shouldSyncToCloud(center)) {
+      await _applyLocalCenters(next);
+      return;
+    }
+
+    try {
+      await _collection.doc(center.id).set(_cloudMapFor(center));
+      await _applyLocalCenters(next);
+    } catch (error, stackTrace) {
+      debugPrint('CenterStore.updateCenter cloud sync failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      _throwCloudSyncException(error);
+    }
   }
 
   static Future<void> deleteCenter(String centerId) async {
-    final next = centersNotifier.value
+    final previous = List<EsportCenter>.from(centersNotifier.value);
+    final removed = previous.where((item) => item.id == centerId).toList(growable: false);
+    final next = previous
         .where((item) => item.id != centerId)
         .toList(growable: false);
-    await _save(next, deletedCenterIds: <String>{centerId});
+    await _applyLocalCenters(next);
+    final shouldDeleteCloud = removed.any(_shouldSyncToCloud);
+    if (!firebaseAvailable || !shouldDeleteCloud) return;
+
+    try {
+      await _collection.doc(centerId).delete();
+    } catch (error, stackTrace) {
+      debugPrint('CenterStore.deleteCenter cloud sync failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      await _applyLocalCenters(previous);
+      _throwCloudSyncException(error);
+    }
   }
 
   static Future<void> deleteCenters(Set<String> centerIds) async {
     if (centerIds.isEmpty) return;
-    final next = centersNotifier.value
+    final previous = List<EsportCenter>.from(centersNotifier.value);
+    final removed = previous
+        .where((item) => centerIds.contains(item.id))
+        .toList(growable: false);
+    final next = previous
         .where((item) => !centerIds.contains(item.id))
         .toList(growable: false);
-    await _save(next, deletedCenterIds: centerIds);
+    await _applyLocalCenters(next);
+    final cloudIds = removed.where(_shouldSyncToCloud).map((e) => e.id).toSet();
+    if (!firebaseAvailable || cloudIds.isEmpty) return;
+
+    try {
+      final batch = FirebaseFirestore.instance.batch();
+      for (final centerId in cloudIds) {
+        batch.delete(_collection.doc(centerId));
+      }
+      await batch.commit();
+    } catch (error, stackTrace) {
+      debugPrint('CenterStore.deleteCenters cloud sync failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      await _applyLocalCenters(previous);
+      _throwCloudSyncException(error);
+    }
   }
 
   static Future<List<EsportCenter>> _loadLocalCenters() async {
@@ -160,34 +228,9 @@ class CenterStore {
         localCenters: centersNotifier.value,
         remoteCenters: remoteCenters,
       );
-      await _persistLocal(merged);
+      await _persistLocalWithFallback(merged);
       centersNotifier.value = List<EsportCenter>.unmodifiable(merged);
     });
-  }
-
-  static Future<void> _save(
-    List<EsportCenter> centers, {
-    Set<String> deletedCenterIds = const <String>{},
-  }) async {
-    final sanitized = _sanitizeCenters(centers);
-    await _persistLocal(sanitized);
-    centersNotifier.value = List<EsportCenter>.unmodifiable(sanitized);
-
-    if (!firebaseAvailable) return;
-
-    try {
-      final batch = FirebaseFirestore.instance.batch();
-      for (final center in sanitized) {
-        batch.set(_collection.doc(center.id), _cloudMapFor(center));
-      }
-      for (final centerId in deletedCenterIds) {
-        batch.delete(_collection.doc(centerId));
-      }
-      await batch.commit();
-    } catch (error, stackTrace) {
-      debugPrint('CenterStore._save cloud sync failed: $error');
-      debugPrintStack(stackTrace: stackTrace);
-    }
   }
 
   static Future<void> _persistLocal(List<EsportCenter> centers) async {
@@ -198,24 +241,100 @@ class CenterStore {
     );
   }
 
+  static Future<void> _applyLocalCenters(List<EsportCenter> centers) async {
+    final sanitized = _sanitizeCenters(centers);
+    await _persistLocalWithFallback(sanitized);
+    centersNotifier.value = List<EsportCenter>.unmodifiable(sanitized);
+  }
+
+  static Future<void> _persistLocalWithFallback(List<EsportCenter> centers) async {
+    try {
+      await _persistLocal(centers);
+      return;
+    } catch (error, stackTrace) {
+      debugPrint('CenterStore._persistLocal full payload failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
+
+    final withoutGallery = centers
+        .map(
+          (center) => center.copyWith(
+            imagesBase64: const <String>[],
+          ),
+        )
+        .toList(growable: false);
+    try {
+      await _persistLocal(withoutGallery);
+      debugPrint(
+        'CenterStore._persistLocal retried without gallery images to avoid local storage limits.',
+      );
+      return;
+    } catch (error, stackTrace) {
+      debugPrint('CenterStore._persistLocal without gallery failed: $error');
+      debugPrintStack(stackTrace: stackTrace);
+    }
+
+    final metadataOnly = centers
+        .map(
+          (center) => center.copyWith(
+            profileImageBase64: null,
+            imagesBase64: const <String>[],
+          ),
+        )
+        .toList(growable: false);
+    await _persistLocal(metadataOnly);
+    debugPrint(
+      'CenterStore._persistLocal saved metadata only because local storage quota was reached.',
+    );
+  }
+
   static Future<void> _syncMergedCentersToCloud({
     required List<EsportCenter> merged,
     required List<EsportCenter> remoteCenters,
   }) async {
-    if (_sameCenterSet(merged, remoteCenters)) return;
+    final signedInOwner = _normalizeOwnerEmail(_currentSignedInEmail());
+    final mergedCloud = merged
+        .where(
+          (center) =>
+              _shouldSyncToCloud(center) &&
+              (signedInOwner == null ||
+                  _normalizeOwnerEmail(center.ownerEmail) == signedInOwner),
+        )
+        .toList(growable: false);
+    final remoteCloud = remoteCenters
+        .where(
+          (center) =>
+              _shouldSyncToCloud(center) &&
+              (signedInOwner == null ||
+                  _normalizeOwnerEmail(center.ownerEmail) == signedInOwner),
+        )
+        .toList(growable: false);
+    if (_sameCenterSet(mergedCloud, remoteCloud)) return;
 
-    final remoteIds = remoteCenters.map((e) => e.id).toSet();
-    final mergedIds = merged.map((e) => e.id).toSet();
+    final remoteIds = remoteCloud.map((e) => e.id).toSet();
+    final mergedIds = mergedCloud.map((e) => e.id).toSet();
     final removedIds = remoteIds.difference(mergedIds);
 
-    final batch = FirebaseFirestore.instance.batch();
-    for (final center in merged) {
-      batch.set(_collection.doc(center.id), _cloudMapFor(center));
+    for (final center in mergedCloud) {
+      try {
+        await _collection.doc(center.id).set(_cloudMapFor(center));
+      } catch (error, stackTrace) {
+        debugPrint(
+          'CenterStore._syncMergedCentersToCloud failed for ${center.id}: $error',
+        );
+        debugPrintStack(stackTrace: stackTrace);
+      }
     }
     for (final centerId in removedIds) {
-      batch.delete(_collection.doc(centerId));
+      try {
+        await _collection.doc(centerId).delete();
+      } catch (error, stackTrace) {
+        debugPrint(
+          'CenterStore._syncMergedCentersToCloud delete failed for $centerId: $error',
+        );
+        debugPrintStack(stackTrace: stackTrace);
+      }
     }
-    await batch.commit();
   }
 
   static List<EsportCenter> _mergeCenters({
@@ -281,6 +400,41 @@ class CenterStore {
     return normalized;
   }
 
+  static bool _shouldSyncToCloud(EsportCenter center) {
+    final owner = _normalizeOwnerEmail(center.ownerEmail);
+    return owner != null && owner.isNotEmpty;
+  }
+
+  static String? _currentSignedInEmail() {
+    final email = FirebaseAuth.instance.currentUser?.email?.trim();
+    if (email == null || email.isEmpty) return null;
+    return email;
+  }
+
+  static String? _resolvedCloudOwnerEmail(EsportCenter center) {
+    final ownerEmail = center.ownerEmail?.trim();
+    if (ownerEmail == null || ownerEmail.isEmpty) return null;
+
+    final signedInEmail = _currentSignedInEmail();
+    if (signedInEmail == null) return ownerEmail;
+
+    final normalizedOwner = _normalizeOwnerEmail(ownerEmail);
+    final normalizedSignedIn = _normalizeOwnerEmail(signedInEmail);
+    if (normalizedOwner == normalizedSignedIn) {
+      return signedInEmail;
+    }
+    return ownerEmail;
+  }
+
+  static Never _throwCloudSyncException(Object error) {
+    if (error is FirebaseException) {
+      throw CenterCloudSyncException(
+        'Cloud sync failed: ${error.code}${error.message == null ? '' : ' - ${error.message}'}',
+      );
+    }
+    throw CenterCloudSyncException('Cloud sync failed: $error');
+  }
+
   static EsportCenter _mergeSeedMetadataIfNeeded(EsportCenter center) {
     final seed = seedCenters.cast<EsportCenter?>().firstWhere(
           (item) => item?.id == center.id,
@@ -322,9 +476,37 @@ class CenterStore {
 
   static Map<String, dynamic> _cloudMapFor(EsportCenter center) {
     final data = Map<String, dynamic>.from(center.toMap());
-    data.remove('profileImageBase64');
-    data.remove('imagesBase64');
+    final ownerEmail = _resolvedCloudOwnerEmail(center);
+    final profileImage = center.profileImageBase64;
+    final galleryImages = center.imagesBase64
+        .where(_isCloudImageReference)
+        .toList(growable: false);
+
+    if (ownerEmail != null && ownerEmail.isNotEmpty) {
+      data['ownerEmail'] = ownerEmail;
+    } else {
+      data.remove('ownerEmail');
+    }
+
+    if (profileImage != null && _isCloudImageReference(profileImage)) {
+      data['profileImageBase64'] = profileImage;
+    } else {
+      data.remove('profileImageBase64');
+    }
+
+    if (galleryImages.isNotEmpty) {
+      data['imagesBase64'] = galleryImages;
+    } else {
+      data.remove('imagesBase64');
+    }
     return data;
+  }
+
+  static bool _isCloudImageReference(String value) {
+    return value.startsWith('http://') ||
+        value.startsWith('https://') ||
+        value.startsWith('gs://') ||
+        value.startsWith('centers/');
   }
 
   static CollectionReference<Map<String, dynamic>> get _collection =>

@@ -25,6 +25,8 @@ class CenterDetail extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     final zones = buildSeatZonesForCenter(center);
+    final primaryImage = center.primaryImage;
+    final previewImages = center.allImages;
 
     return Scaffold(
       appBar: AppBar(
@@ -35,13 +37,13 @@ class CenterDetail extends StatelessWidget {
         padding: const EdgeInsets.all(20),
         children: [
           GestureDetector(
-            onTap: center.profileImageBase64 == null
+            onTap: primaryImage == null
                 ? null
                 : () {
                     Navigator.of(context).push(
                       MaterialPageRoute(
                         builder: (context) => _CenterDetailImageViewer(
-                          imagesBase64: <String>[center.profileImageBase64!],
+                          imagesBase64: previewImages,
                           initialIndex: 0,
                         ),
                       ),
@@ -49,16 +51,16 @@ class CenterDetail extends StatelessWidget {
                   },
             child: Center(
               child: CenterImage(
-                imageBase64: center.profileImageBase64,
+                imageBase64: primaryImage,
                 width: 170,
                 height: 170,
                 borderRadius: 24,
               ),
             ),
           ),
-          if (center.imagesBase64.isNotEmpty) ...[
+          if (previewImages.length > 1) ...[
             const SizedBox(height: 18),
-            _CenterImageGallery(imagesBase64: center.imagesBase64),
+            _CenterImageGallery(imagesBase64: previewImages),
           ],
           const SizedBox(height: 20),
           Text(l10n.addressLabel(center.address), style: const TextStyle(fontSize: 18)),

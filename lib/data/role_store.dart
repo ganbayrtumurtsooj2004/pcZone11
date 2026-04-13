@@ -1,10 +1,14 @@
 import 'dart:convert';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'firebase_state.dart';
+
 class RoleStore {
   static const String _rolesKey = 'user_roles_v1';
+  static const String _centersCollection = 'centers';
   static const String customerRole = 'customer';
   static const String adminRole = 'admin';
   static const String ownerPendingRole = 'owner_pending';
@@ -54,7 +58,14 @@ class RoleStore {
     if (localRole != null && localRole.isNotEmpty) {
       return localRole;
     }
-    return roles[email] ?? customerRole;
+
+    final inferredRole = await _inferRoleFromCloud(email);
+    if (inferredRole != null) {
+      await saveRole(email: email, role: inferredRole);
+      return inferredRole;
+    }
+
+    return customerRole;
   }
 
   static bool isAdminEmail(String? email) {
@@ -76,5 +87,28 @@ class RoleStore {
       roles[email] = adminRole;
     }
     return roles;
+  }
+
+  static Future<String?> _inferRoleFromCloud(String email) async {
+    if (!firebaseAvailable) return null;
+
+    try {
+      final snapshot = await FirebaseFirestore.instance
+          .collection(_centersCollection)
+          .where('ownerEmail', isEqualTo: email.trim().toLowerCase())
+          .limit(1)
+          .get();
+      if (snapshot.docs.isNotEmpty) {
+        return ownerRole;
+      }
+    } on FirebaseException catch (error) {
+      debugPrint(
+        'RoleStore._inferRoleFromCloud failed: ${error.code} ${error.message}',
+      );
+    } catch (error) {
+      debugPrint('RoleStore._inferRoleFromCloud failed: $error');
+    }
+
+    return null;
   }
 }

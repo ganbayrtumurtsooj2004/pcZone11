@@ -265,15 +265,34 @@ class _SeatZoneSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final sectionBackground =
+        isDark ? const Color(0xAA101826) : Colors.white.withValues(alpha: 0.96);
+    final sectionBorder = isDark
+        ? Colors.white.withValues(alpha: 0.06)
+        : Colors.black.withValues(alpha: 0.08);
+    final sectionShadow = isDark
+        ? Colors.black.withValues(alpha: 0.18)
+        : Colors.black.withValues(alpha: 0.08);
+    final secondaryText = isDark
+        ? Colors.white.withValues(alpha: 0.68)
+        : const Color(0xFF64748B);
+    final specText = isDark
+        ? Colors.white.withValues(alpha: 0.72)
+        : const Color(0xFF475569);
+    final badgeBackground = isDark
+        ? const Color(0xFF182033)
+        : zone.accentColor.withValues(alpha: 0.12);
+
     return Container(
       padding: const EdgeInsets.fromLTRB(14, 14, 14, 16),
       decoration: BoxDecoration(
-        color: const Color(0xAA101826),
+        color: sectionBackground,
         borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
+        border: Border.all(color: sectionBorder),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.18),
+            color: sectionShadow,
             blurRadius: 18,
             offset: const Offset(0, 10),
           ),
@@ -308,7 +327,7 @@ class _SeatZoneSection extends StatelessWidget {
                     Text(
                       '${zone.seatCount} stations',
                       style: TextStyle(
-                        color: Colors.white.withValues(alpha: 0.68),
+                        color: secondaryText,
                         fontSize: 12,
                       ),
                     ),
@@ -327,7 +346,7 @@ class _SeatZoneSection extends StatelessWidget {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF182033),
+                  color: badgeBackground,
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: Text(
@@ -348,7 +367,7 @@ class _SeatZoneSection extends StatelessWidget {
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              color: Colors.white.withValues(alpha: 0.72),
+              color: specText,
               fontSize: 12,
               height: 1.25,
             ),
@@ -422,6 +441,7 @@ class _SeatTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final isDisabled = !enabled || isBlocked || isBookedForSchedule;
     final availabilityColor = isBlocked
         ? Colors.orange
@@ -436,6 +456,15 @@ class _SeatTile extends StatelessWidget {
     final accentLineColor = isSelected || isBlocked || isBookedForSchedule
         ? availabilityColor
         : accentColor;
+    final tileBackground =
+        isDark ? const Color(0xFF171F31) : const Color(0xFFF8FAFC);
+    final labelColor = isDark ? Colors.white : const Color(0xFF0F172A);
+    final statusColor = isDark
+        ? Colors.white.withValues(alpha: 0.7)
+        : const Color(0xFF64748B);
+    final progressBackground = isDark
+        ? Colors.white.withValues(alpha: 0.08)
+        : Colors.black.withValues(alpha: 0.08);
     final statusLabel = isBlocked
         ? l10n.ownerSeatBlocked
         : isBookedForSchedule
@@ -453,10 +482,10 @@ class _SeatTile extends StatelessWidget {
           borderRadius: BorderRadius.circular(18),
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 180),
-            height: 112,
+            height: 118,
             padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
             decoration: BoxDecoration(
-              color: const Color(0xFF171F31),
+              color: tileBackground,
               borderRadius: BorderRadius.circular(18),
               border: Border.all(
                 color: borderColor.withValues(alpha: isSelected ? 0.95 : 0.72),
@@ -489,9 +518,10 @@ class _SeatTile extends StatelessWidget {
                   label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w700,
+                    color: labelColor,
                   ),
                 ),
                 const SizedBox(height: 4),
@@ -501,7 +531,7 @@ class _SeatTile extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(
                     fontSize: 11,
-                    color: Colors.white.withValues(alpha: 0.7),
+                    color: statusColor,
                   ),
                 ),
                 const SizedBox(height: 4),
@@ -522,7 +552,7 @@ class _SeatTile extends StatelessWidget {
                     value: 1,
                     minHeight: 4,
                     valueColor: AlwaysStoppedAnimation<Color>(accentLineColor),
-                    backgroundColor: Colors.white.withValues(alpha: 0.08),
+                    backgroundColor: progressBackground,
                   ),
                 ),
               ],
